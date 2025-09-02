@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>Notas de Voz</title>
+<style>
+:root {
+  --bg: #121212;
+  --fg: #f0f0f0;
+  --accent: #00bfa5;
+  --error: #ff6b6b;
+}
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: system-ui, sans-serif;
+  display: flex;
+  justify-content: center;
+  padding: 2rem;
+}
+main {
+  max-width: 720px;
+  width: 100%;
+}
+h1 { text-align: center; }
+button {
+  background: var(--accent);
+  color: var(--bg);
+  border: none;
+  padding: 1rem 2rem;
+  margin: 0.5rem 0;
+  font-size: 1.2rem;
+  border-radius: 12px;
+  cursor: pointer;
+  width: 100%;
+  transition: background 0.2s;
+}
+button:hover { background: #00d4b3; }
+button:active { background: #009e8c; }
+button[disabled] { background: #555; cursor: not-allowed; }
+#status { margin: 1rem 0; font-style: italic; }
+textarea {
+  width: 100%; min-height: 100px; margin: 1rem 0;
+  background: #1e1e1e; color: var(--fg); border: 1px solid #333;
+  border-radius: 8px; padding: 0.5rem;
+}
+input[type="search"] {
+  width: calc(100% - 120px);
+  padding: 0.5rem;
+  margin-top: 0.5rem;
+  border-radius: 8px;
+  border: 1px solid #333;
+  background: #1e1e1e;
+  color: var(--fg);
+}
+#searchContainer {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+.note {
+  background: #1e1e1e;
+  padding: 0.5rem;
+  margin: 0.5rem 0;
+  border-radius: 8px;
+}
+.note time { font-size: 0.8rem; opacity: 0.7; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Notas de Voz</h1>
+  <button id="recordBtn" aria-label="Grabar nota">🎤 Grabar</button>
+  <div id="status">Inactivo</div>
+  <textarea id="transcript" placeholder="Transcripción aparecerá aquí..."></textarea>
+  <div>
+    <button id="saveLastBtn">💾 Guardar última</button>
+    <button id="saveAllBtn">📂 Guardar todo</button>
+  </div>
+  <h2>Buscar notas</h2>
+  <div id="searchContainer">
+    <input type="search" id="searchBox" placeholder="Buscar...">
+    <button id="searchBtn">🔍 Buscar</button>
+  </div>
+  <div id="notes"></div>
+</main>
+<script>
+/* ---- Estado y utilidades ---- */
+let mediaRecorder, audioChunks = [];
+let notes = JSON.parse(localStorage.getItem("notes")||"[]");
+const recordBtn = document.getElementById("recordBtn");
+const statusEl = document.getElementById("status");
+const transcriptEl = document.getElementById("transcript");
+const notesEl = document.getElementById("notes");
+const searchBox = document.getElementById("searchBox");
+
+/* ---- Sonidos ---- */
+function playTone(freq=440, dur=0.15){
+  const ctx = new (window.AudioContext||window.webkitAudioContext)();
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.frequency.value=freq;
+  osc.connect(gain); gain.connect(ctx.destination);
+  const now=ctx.currentTime;
+  gain.gain.setValueAtTime(0,now);
+  gain.gain.linearRampToValueAtTime(0.2,now+0.01);
+  gain.gain.linearRampToValueAtTime(0,now+dur);
+  osc.start(now); osc.stop(now+dur);
+}
+function startSound(){playTone(440);}
+function stopSound(){playTone(330);}
+
+/* ---- Grabación ---- */
+async function toggleRecording(){
+  if(mediaRecorder && mediaRecorder.state==="recording"){ stopRecording(); return;}
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    mediaRecorder=new MediaRecorder(stream,{mimeType:"audio/webm"});
+    audioChunks=[];
+    mediaRecorder.ondataavailable=e=>{if(e.data.size>0) audioChunks.push(e.data);}
+    mediaRecorder.onstop=()=>{ stream.getTracks().forEach(t=>t.stop()); handleRecordingStop();}
+    mediaRecorder.start();
+    startSound();
+    setStatus("Grabando...");
+    recordBtn.textContent="⏹️ Detener";
+  }catch(e){ setStatus("Error: "+e.message,true);}
+}
+function stopRecording(){ mediaRecorder.stop(); stopSound(); setStatus("Transcribiendo..."); recordBtn.disabled=true;}
+function setStatus(msg,isErr=false){statusEl.textContent=msg; statusEl.style.color=isErr?"var(--error)":"var(--fg)";}
+
+/* ---- Transcripción ---- */
+function handleRecordingStop(){
+  const blob=new Blob(audioChunks,{type:"audio/webm"});
+  const url=URL.createObjectURL(blob);
+  if("webkitSpeechRecognition" in window || "SpeechRecognition" in window){
+    const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+    const recog=new SR();
+    recog.lang="es-ES"; recog.interimResults=false; recog.maxAlternatives=1;
+    recog.onresult=e=>{
+      const text=e.results[0][0].transcript;
+      finishTranscription(text);
+    };
+    recog.onerror=()=>finishTranscription("Transcripción no disponible en este navegador");
+    recog.start();
+  }else{
+    finishTranscription("Transcripción no disponible en este navegador");
+  }
+}
+function finishTranscription(text){
+  transcriptEl.value=text;
+  const note={time:new Date().toISOString(),duration:"~",text};
+  notes.unshift(note);
+  localStorage.setItem("notes",JSON.stringify(notes));
+  renderNotes();
+  setStatus("Listo");
+  recordBtn.textContent="🎤 Grabar";
+  recordBtn.disabled=false;
+}
+
+/* ---- Guardado ---- */
+async function saveToFile(all=false){
+  const content=all?notes.map(n=>`${n.time}\n${n.text}\n---`).join("\n"):transcriptEl.value;
+  if(window.showSaveFilePicker){
+    const handle=await showSaveFilePicker({suggestedName:"notas-transcripciones.txt"});
+    const writable=await handle.createWritable();
+    await writable.write(content); await writable.close();
+  }else{
+    const a=document.createElement("a");
+    a.href=URL.createObjectURL(new Blob([content],{type:"text/plain"}));
+    a.download="notas-transcripciones.txt"; a.click();
+  }
+}
+
+/* ---- Búsqueda ---- */
+function doSearch(){
+  const q=searchBox.value.toLowerCase();
+  renderNotes(q);
+}
+function renderNotes(query=""){
+  notesEl.innerHTML="";
+  notes.filter(n=>n.text.toLowerCase().includes(query)).forEach(n=>{
+    const div=document.createElement("div");
+    div.className="note";
+    div.innerHTML=`<time>${n.time}</time><div>${n.text}</div>`;
+    notesEl.appendChild(div);
+  });
+}
+
+/* ---- Eventos ---- */
+recordBtn.onclick=toggleRecording;
+document.getElementById("saveLastBtn").onclick=()=>saveToFile(false);
+document.getElementById("saveAllBtn").onclick=()=>saveToFile(true);
+searchBox.oninput=doSearch;
+document.getElementById("searchBtn").onclick=doSearch;
+document.addEventListener("keydown",e=>{
+  if(e.code==="Space" && document.activeElement===recordBtn){e.preventDefault();toggleRecording();}
+});
+renderNotes();
+</script>
+</body>
+</html>
